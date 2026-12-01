@@ -478,7 +478,11 @@ static HHOOK     g_hook;
 static int       g_block = -1;
 static unsigned long g_last_evt;   /* watchdog: never block on a silent device */
 
+static void inval_boot_once(void);
+
 void evdev_set_instance(void *hinst) { g_inst = (HINSTANCE)hinst; }
+
+void evdev_boot_invalidation(void) { inval_boot_once(); }
 
 static int is_mouse_msg(UINT m)
 {
@@ -494,12 +498,189 @@ static int is_mouse_msg(UINT m)
     return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* canvas frame delivery                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Wine 11.x (winex11.drv) defers the presentation of a window surface to the
+ * next pass through the message loop (flush_window_surfaces on idle).  For a
+ * top-level window that is invisible; for a *child* window with its own GPU
+ * surface -- which is what Harmony's canvas is -- the freshly painted frame
+ * sits queued until another X event arrives.  The user sees the result of the
+ * previous action, and the first frame after loading is never delivered at all
+ * (black canvas).
+ *
+ * Invalidating the canvas once the action has been processed is enough to make
+ * Wine flush that surface now.
+ *
+ *   WT_INVAL       1  master switch
+ *   WT_INVAL_MS   30  delay after the action before invalidating
+ *   WT_INVAL_BOOT  1  also invalidate once at startup (fixes the black canvas)
+ */
+
+struct wt_busca { const char *clase; HWND hit; };
+
+static BOOL CALLBACK wt_find_class_cb(HWND h, LPARAM lp)
+{
+    struct wt_busca *b = (struct wt_busca *)lp;
+    char cls[128] = {0};
+    GetClassNameA(h, cls, sizeof(cls) - 1);
+    if (strstr(cls, b->clase)) {
+        b->hit = h;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static HWND wt_find_child_class(HWND padre, const char *clase)
+{
+    struct wt_busca b;
+    b.clase = clase;
+    b.hit = NULL;
+    if (padre)
+        EnumChildWindows(padre, wt_find_class_cb, (LPARAM)&b);
+    return b.hit;
+}
+
+static BOOL CALLBACK wt_scan_toplevel_cb(HWND h, LPARAM lp)
+{
+    HWND cv = wt_find_child_class(h, "Qt642QWindowOwnDCIcon");
+    if (cv) {
+        *(HWND *)lp = cv;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+#define WT_CANVAS_CLASS "Qt642QWindowOwnDCIcon"
+
+static int g_inval = -1;
+static int g_inval_ms = -1;
+static int g_cursor_post = -1;
+static unsigned long g_last_cursor_post;
+static HANDLE g_inval_evt;
+
+static int force_redraw_now(const char *origen)
+{
+    HWND cv;
+    if (g_inval <= 0)
+        return 0;
+    cv = wt_find_child_class(GetForegroundWindow(), WT_CANVAS_CLASS);
+    if (!cv)
+        EnumWindows(wt_scan_toplevel_cb, (LPARAM)&cv);
+    if (!cv) {
+        wtlog(WTLOG_CALL, "inval: canvas no encontrado (%s)", origen);
+        return 0;
+    }
+    InvalidateRect(cv, NULL, FALSE);
+    UpdateWindow(cv);
+    wtlog(WTLOG_CALL, "inval: canvas %p materializado (%s)", (void *)cv, origen);
+    return 1;
+}
+
+static DWORD WINAPI wt_inval_thread(LPVOID arg)
+{
+    (void)arg;
+    for (;;) {
+        if (WaitForSingleObject(g_inval_evt, INFINITE) != WAIT_OBJECT_0)
+            return 0;
+        Sleep((DWORD)((g_inval_ms < 0) ? 30 : g_inval_ms));
+        force_redraw_now("accion");
+        ResetEvent(g_inval_evt);
+    }
+}
+
+static DWORD WINAPI wt_boot_inval_thread(LPVOID arg)
+{
+    int i;
+    (void)arg;
+    for (i = 0; i < 30; i++) {
+        Sleep(2000);
+        if (force_redraw_now("arranque"))
+            break;
+    }
+    return 0;
+}
+
+static void inval_after_action(void)
+{
+    if (g_inval < 0) {
+        g_inval = env_int("WT_INVAL", 1);
+        g_inval_ms = env_int("WT_INVAL_MS", 30);
+    }
+    if (g_inval <= 0)
+        return;
+    if (!g_inval_evt) {
+        g_inval_evt = CreateEventA(NULL, TRUE, FALSE, NULL);
+        if (!g_inval_evt)
+            return;
+        CreateThread(NULL, 0, wt_inval_thread, NULL, 0, NULL);
+    }
+    SetEvent(g_inval_evt);
+}
+
+static void inval_boot_once(void)
+{
+    static int hecho;
+    if (hecho)
+        return;
+    hecho = 1;
+    if (g_inval < 0) {
+        g_inval = env_int("WT_INVAL", 1);
+        g_inval_ms = env_int("WT_INVAL_MS", 30);
+    }
+    if (g_inval <= 0 || env_int("WT_INVAL_BOOT", 1) <= 0)
+        return;
+    CreateThread(NULL, 0, wt_boot_inval_thread, NULL, 0, NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* cursor shape                                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Windows asks the window what cursor to show with WM_SETCURSOR every time the
+ * pointer moves.  A tablet stream that only posts packets never generates that
+ * message, so the canvas keeps the arrow instead of the tool cursor.  Post it
+ * from here -- but never while the tip is down: Harmony aborts the stroke when
+ * a mouse message shows up mid-drag (measured: 0 px of ink with the ping on,
+ * 209.811 with it off).
+ *
+ *   WT_CURSOR_POST 1  master switch
+ */
+static void cursor_shape_ping(void)
+{
+    POINT pt;
+    HWND h;
+    unsigned long now;
+
+    if (g_cursor_post < 0)
+        g_cursor_post = env_int("WT_CURSOR_POST", 1);
+    if (g_cursor_post <= 0 || !g_in_prox || g_tip)
+        return;
+    now = GetTickCount();
+    if ((now - g_last_cursor_post) < 80)
+        return;
+    g_last_cursor_post = now;
+    if (!GetCursorPos(&pt))
+        return;
+    h = WindowFromPoint(pt);
+    if (!h)
+        return;
+    PostMessageA(h, WM_SETCURSOR, (WPARAM)h, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+}
+
 static LRESULT CALLBACK mouse_filter(int code, WPARAM wp, LPARAM lp)
 {
-    if (code == HC_ACTION && g_block && g_in_prox
-        && (GetTickCount() - g_last_evt) < 2000) {
-        const MSG *m = (const MSG *)lp;
-        if (m && is_mouse_msg(m->message))
+    const MSG *m = (code == HC_ACTION) ? (const MSG *)lp : NULL;
+    if (m && m->message == WM_LBUTTONUP)
+        inval_after_action();
+    {
+        int bloquea = (code == HC_ACTION && g_block && g_in_prox
+                       && (GetTickCount() - g_last_evt) < 2000);
+        if (m && bloquea && is_mouse_msg(m->message))
+            /* el clic que trae el paquete ya se aplico: materializar el frame */
             return 1;
     }
     return CallNextHookEx(g_hook, code, wp, lp);
@@ -626,6 +807,7 @@ static void handle_event(const lx_input_event *ev)
             if (g_dirty && g_in_prox) {
                 emit_snapshot(ev);
                 sync_pointer();
+                cursor_shape_ping();
             }
             g_dirty = 0;
         }
@@ -670,6 +852,8 @@ static void handle_event(const lx_input_event *ev)
         case LX_BTN_TOUCH:
             g_tip = ev->value ? 1 : 0;
             g_dirty = 1;
+            if (!g_tip)
+                inval_after_action();   /* la accion ya se proceso: entregar el frame */
             if (g_tip && !g_in_prox) {
                 EV_PKT snap;
                 g_in_prox = 1;

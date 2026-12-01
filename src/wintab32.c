@@ -1157,6 +1157,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(inst);
         evdev_set_instance(inst);
+        evdev_boot_invalidation();
     } else if (reason == DLL_PROCESS_DETACH) {
         evdev_mouse_filter(0);
         evdev_stop();

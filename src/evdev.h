@@ -48,6 +48,7 @@ int  evdev_snapshot(EV_PKT *out);
 /* While the pen is in range, the pointer's mouse messages duplicate what the
  * tablet already reports; the filter drops them so the app sees one device. */
 void evdev_set_instance(void *hinst);
+void evdev_boot_invalidation(void);
 int  evdev_mouse_filter(int on);
 
 #ifdef __cplusplus
