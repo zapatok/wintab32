@@ -1,52 +1,52 @@
-# Latencia del shim
+# Shim latency
 
-Qué añade el shim entre el kernel y la cola de mensajes de Qt, medido —no estimado—, y
-qué se decidió con los números.
+What the shim adds between the kernel and the Qt message queue, measured —not estimated—, and
+what was decided with the numbers.
 
-El recorrido completo es:
+The full path is:
 
 ```
-tableta → HID → evdev (/dev/input/event20) → hilo lector del shim → cola del contexto
-        → PostMessage(WT_PACKET) → hilo de Qt → QTabletEvent → motor de Harmony
+tablet → HID → evdev (/dev/input/event20) → shim reader thread → context queue
+        → PostMessage(WT_PACKET) → Qt thread → QTabletEvent → Harmony engine
 ```
 
-Aquí se miden dos tramos:
+Two stretches are measured here:
 
-- `d_shim_us` = `t_post − t_read`: lo que tarda el shim desde que saca el paquete de
-  `ReadFile` hasta que lo publica con `PostMessage`.
-- `d_visible_us` = `t_post` del mensaje que **realmente** lo lleva − `t_read`. Si el
-  paquete se agrupó con otros, ese mensaje es posterior; sin esto, los paquetes
-  agrupados parecerían instantáneos.
+- `d_shim_us` = `t_post − t_read`: the time the shim takes from pulling the packet out of
+  `ReadFile` until it publishes it with `PostMessage`.
+- `d_visible_us` = `t_post` of the message that **really** carries it − `t_read`. If the
+  packet was coalesced with others, that message is later; without this, the coalesced
+  packets would look instantaneous.
 
-Lo que pasa después de Qt (motor de Harmony) no se mide: haría falta instrumentar la app.
+What happens after Qt (Harmony engine) is not measured: it would require instrumenting the app.
 
-Build medida: `dist/wintab32.dll` 369 226 B (enumeración de `/sys/class/input` incl.)
-para el host, y 365 572 B para las tablas del banco; las dos llevan `wtmetrics.c`.
+Measured build: `dist/wintab32.dll` 369 226 B (including the `/sys/class/input` enumeration)
+for the host, and 365 572 B for the bench tables; both include `wtmetrics.c`.
 
-## Cómo se activa
+## How to enable it
 
-Todo apagado por defecto; sin `WT_METRICS` la ruta caliente no paga ni un
-`QueryPerformanceCounter` (sólo el `if` de `wtm_on()`, que lee una variable ya cargada).
+Everything is off by default; without `WT_METRICS` the hot path does not pay even one
+`QueryPerformanceCounter` (only the `if` of `wtm_on()`, which reads an already loaded variable).
 
-| Variable | Efecto |
+| Variable | Effect |
 |---|---|
-| `WT_METRICS=/ruta.csv` | Enciende el medidor y fija el CSV (`/tmp/x` se traduce a `Z:\tmp\x`). |
-| `WT_METRICS_LEVEL=1` | Sólo resumen: `packets,posts,coalesced,level,elapsed_us`. |
-| `WT_METRICS_LEVEL=2` | Una fila por paquete (por defecto cuando hay `WT_METRICS`). |
-| `WT_COALESCE=1` | Agrupa: un `WT_PACKET` por ráfaga en vez de uno por paquete. **Apagado.** |
-| `WT_COALESCE_MS=4` | Ventana de agrupado en ms. |
-| `WT_POS_CACHE=1` | Consulta la posición del puntero una vez por ráfaga. **Recomendado.** |
+| `WT_METRICS=/path.csv` | Turns the meter on and sets the CSV (`/tmp/x` is translated to `Z:\tmp\x`). |
+| `WT_METRICS_LEVEL=1` | Summary only: `packets,posts,coalesced,level,elapsed_us`. |
+| `WT_METRICS_LEVEL=2` | One row per packet (default when `WT_METRICS` is present). |
+| `WT_COALESCE=1` | Coalesces: one `WT_PACKET` per burst instead of one per packet. **Off.** |
+| `WT_COALESCE_MS=4` | Coalescing window in ms. |
+| `WT_POS_CACHE=1` | Queries the pointer position once per burst. **Recommended.** |
 
-El CSV se escribe en `DLL_PROCESS_DETACH`, o sea **al cerrar la app**, no mientras dibujas.
+The CSV is written in `DLL_PROCESS_DETACH`, that is **when the app closes**, not while you draw.
 
-Columnas: `n, epoch_us, t_ev_us, t_read_us, t_post_us, d_kernel_us, d_shim_us, queue,
-posted, dropped`. `posted=0` = agrupado en un mensaje posterior (su `d_shim_us` es 0, y
-por eso el analizador calcula `d_visible_us`). `t_ev_us=0` = el nodo no reporta
-timestamp, como el FIFO del banco.
+Columns: `n, epoch_us, t_ev_us, t_read_us, t_post_us, d_kernel_us, d_shim_us, queue,
+posted, dropped`. `posted=0` = coalesced into a later message (its `d_shim_us` is 0, and
+that is why the analyzer computes `d_visible_us`). `t_ev_us=0` = the node does not report a
+timestamp, like the bench FIFO.
 
-## Comandos exactos
+## Exact commands
 
-Banco (contenedor: FIFO con eventos sintéticos, Wine 8, Xvfb; sin tableta real):
+Bench (container: FIFO with synthetic events, Wine 8, Xvfb; no real tablet):
 
 ```bash
 ./build.sh
@@ -56,73 +56,73 @@ WT_COALESCE=1 WT_METRICS=/tmp/wt-coal.csv SECONDS_RUN=8 ./run_wine_test.sh
 python3 tools/wtmetrics.py /tmp/wt.csv --per-second
 ```
 
-Tableta real, sin abrir Harmony:
+Real tablet, without opening Harmony:
 
 ```bash
 WT_METRICS=/tmp/wt.csv ./probar_shim.sh 10
 python3 tools/wtmetrics.py /tmp/wt.csv
 ```
 
-Tableta real, dibujando en Harmony (el caso que importa):
+Real tablet, drawing in Harmony (the case that matters):
 
 ```bash
-./tools/medir_latencia.sh                # abre Harmony, dibuja ≥10 s, cierra
-./tools/medir_latencia.sh --coalesce     # la otra mitad del A/B
+./tools/medir_latencia.sh                # opens Harmony, draws ≥10 s, closes
+./tools/medir_latencia.sh --coalesce     # the other half of the A/B
 ```
 
-## Resultados medidos
+## Measured results
 
-### Coste por paquete (banco, 8 s, ráfagas de ~40 eventos por `ReadFile`)
+### Cost per packet (bench, 8 s, bursts of ~40 events per `ReadFile`)
 
-| configuración | por paquete p50 | p95 | `d_shim` p50 | p95 | msg/s |
+| configuration | per packet p50 | p95 | `d_shim` p50 | p95 | msg/s |
 |---|---|---|---|---|---|
-| por defecto (`WT_POS_CURSOR=1`) | **173 µs** | 240 µs | 1.352 ms | 2.720 ms | 173.0 |
+| default (`WT_POS_CURSOR=1`) | **173 µs** | 240 µs | 1.352 ms | 2.720 ms | 173.0 |
 | `WT_POS_CACHE=1` | **8 µs** | 13 µs | 0.274 ms | 0.729 ms | 173.3 |
-| `WT_POS_CURSOR=0` (sin posición del puntero) | 8 µs | 78 µs | 0.075 ms | 0.517 ms | 173.3 |
+| `WT_POS_CURSOR=0` (no pointer position) | 8 µs | 78 µs | 0.075 ms | 0.517 ms | 173.3 |
 
-El coste por paquete sale de `t_post[k] − t_post[k−1]` dentro de la misma ráfaga, así
-que no arrastra el resto de la ráfaga. La diferencia entre la primera y la tercera fila
-es una sola llamada: `GetCursorPos()`, un round-trip a X por paquete.
+The cost per packet comes from `t_post[k] − t_post[k−1]` within the same burst, so
+it does not drag the rest of the burst along. The difference between the first and the third row
+is a single call: `GetCursorPos()`, one round-trip to X per packet.
 
-**Conclusión:** la posición del puntero cuesta ~20× más que todo lo demás junto, y se
-consulta 40 veces por ráfaga para obtener el mismo valor. `WT_POS_CACHE=1` la consulta
-una vez por ráfaga: mismas coordenadas (el puntero no se mueve solo entre dos `ReadFile`
-seguidos) y el coste vuelve a 8 µs. Con el modo por defecto, la última muestra de una
-ráfaga de 40 llega ~7 ms tarde; con caché, ~0.3 ms.
+**Conclusion:** the pointer position costs ~20× more than everything else together, and it is
+queried 40 times per burst to obtain the same value. `WT_POS_CACHE=1` queries it
+once per burst: same coordinates (the pointer does not move by itself between two consecutive
+`ReadFile` calls) and the cost goes back to 8 µs. With the default mode, the last sample of a
+burst of 40 arrives ~7 ms late; with the cache, ~0.3 ms.
 
-### ¿Añade el shim menos de 1 ms?
+### Does the shim add less than 1 ms?
 
-Con la configuración recomendada (`WT_POS_CACHE=1`), **sí**: `d_visible` p95
-**0.729 ms** y p99 **0.792 ms** por ráfaga, o sea ~8 µs por paquete.
+With the recommended configuration (`WT_POS_CACHE=1`), **yes**: `d_visible` p95
+**0.729 ms** and p99 **0.792 ms** per burst, that is ~8 µs per packet.
 
-Con el default actual (sin caché), **no**: p95 **2.720 ms** y p99 **3.531 ms**, y todo el
-exceso es `GetCursorPos()`. Por eso la recomendación de abajo es activar `WT_POS_CACHE`
-en el lanzador mientras no haya medida del host.
+With the current default (no cache), **no**: p95 **2.720 ms** and p99 **3.531 ms**, and all the
+excess is `GetCursorPos()`. That is why the recommendation below is to enable `WT_POS_CACHE`
+in the launcher while there is no host measurement.
 
-### Agrupado de mensajes (`WT_COALESCE`)
+### Message coalescing (`WT_COALESCE`)
 
-| configuración | filas | posted | msg/s | `d_visible` p50 | p95 | p99 | max |
+| configuration | rows | posted | msg/s | `d_visible` p50 | p95 | p99 | max |
 |---|---|---|---|---|---|---|---|
-| sin agrupar | 1386 | 1386 | 173.0 | 1.352 ms | 2.720 ms | 3.531 ms | 15.629 ms |
+| no coalescing | 1386 | 1386 | 173.0 | 1.352 ms | 2.720 ms | 3.531 ms | 15.629 ms |
 | `WT_COALESCE=1` | 1386 | 193 | 24.1 | 2.520 ms | 5.277 ms | **243.527 ms** | 244.465 ms |
 | `WT_COALESCE=1 WT_POS_CACHE=1` | 1386 | 104 | 13.0 | 0.519 ms | 1.271 ms | **249.767 ms** | 250.240 ms |
 
-Los paquetes entregados no bajan (1386 en las tres), pero el agrupado **añade una cola
-de espera**: el último tramo de una ráfaga sólo se publica cuando llega el evento
-siguiente. En el banco eso son hasta 244 ms (el generador hace pausas entre pasadas); en
-un trazo real es el hueco entre dos movimientos.
+The delivered packets do not go down (1386 in all three), but coalescing **adds a wait
+queue**: the last stretch of a burst is published only when the next event
+arrives. On the bench that is up to 244 ms (the generator pauses between passes); in
+a real stroke it is the gap between two movements.
 
-**Conclusión: el agrupado se queda apagado.** El motivo del encargo era la presión sobre
-la cola de mensajes, y esa presión no existe: la cola nunca pasó de 43 de 128 paquetes y
-`dropped` fue 0 en todas las corridas, también con el lápiz a 200 Hz sintéticos. Cambiar
-1.5 ms de latencia por ráfaga por 3–240 ms de cola no compensa. Si algún día Harmony se
-ve msg-bound (se notaría en `queue` creciendo y `dropped > 0`), el flag ya está y este
-párrafo es la medida de lo que cuesta.
+**Conclusion: coalescing stays off.** The reason for the assignment was the pressure on
+the message queue, and that pressure does not exist: the queue never went past 43 of 128 packets and
+`dropped` was 0 in every run, also with the pen at a synthetic 200 Hz. Trading
+1.5 ms of latency per burst for 3–240 ms of queue does not pay off. If some day Harmony looks
+msg-bound (it would show in `queue` growing and `dropped > 0`), the flag is already there and this
+paragraph is the measurement of what it costs.
 
-### Probe contra el banco, 5 s, DLL instalada en el prefix
+### Probe against the bench, 5 s, DLL installed in the prefix
 
-881 filas, 175.8 pkt/s, cola máxima 43, 0 descartados, `d_shim` p50 0.976 ms / p95 1.992
-/ p99 8.029 / max 9.171 ms. Por segundo:
+881 rows, 175.8 pkt/s, max queue 43, 0 dropped, `d_shim` p50 0.976 ms / p95 1.992
+/ p99 8.029 / max 9.171 ms. Per second:
 
 ```
   0s   180 pkt   180 msg   8.029 ms   34
@@ -133,79 +133,79 @@ párrafo es la medida de lo que cuesta.
   5s    42        42       1.823 ms   41
 ```
 
-El pico del primer segundo es el arranque (primer `GetCursorPos` + creación del contexto).
+The spike of the first second is the startup (first `GetCursorPos` + context creation).
 
-### Con el medidor apagado
+### With the meter off
 
-Misma build, sin `WT_METRICS`: 1403 paquetes, 20 niveles de presión 0..996, ningún CSV.
-El comportamiento es el de antes; el medidor sólo cuesta un `if`.
+Same build, without `WT_METRICS`: 1403 packets, 20 pressure levels 0..996, no CSV.
+The behavior is the previous one; the meter only costs an `if`.
 
-## Medido en el host (Bazzite, wine-11.20 staging, Harmony abierto)
+## Measured on the host (Bazzite, wine-11.20 staging, Harmony open)
 
-Dos corridas dibujando de verdad, mismo dibujo aproximado, 24 s cada una:
+Two runs drawing for real, roughly the same drawing, 24 s each:
 
-| corrida | filas | pkt/s | msg/s | cola máx | dropped | `d_shim` p50 | p95 | p99 | `d_kernel` p50 | p95 | p99 |
+| run | rows | pkt/s | msg/s | max queue | dropped | `d_shim` p50 | p95 | p99 | `d_kernel` p50 | p95 | p99 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| `WT_POS_CACHE=1` (el lanzador) | 3025 | 127.3 | 127.3 | 67 | 0 | **4 µs** | **9 µs** | 96 µs | 41 µs | **60 µs** | 130 µs |
+| `WT_POS_CACHE=1` (the launcher) | 3025 | 127.3 | 127.3 | 67 | 0 | **4 µs** | **9 µs** | 96 µs | 41 µs | **60 µs** | 130 µs |
 | `WT_POS_CACHE=0` | 3243 | 131.1 | 131.1 | 52 | 0 | **5 µs** | **10 µs** | 99 µs | 42 µs | **60 µs** | 133 µs |
 
-Lo primero que salta a la vista: **la caché no cambia nada en el host**. La diferencia
-que medimos en el banco (173 → 8 µs) era de Xvfb: allí `GetCursorPos()` era un
-round-trip por socket a un servidor X remoto dentro del contenedor. Contra XWayland, la
-consulta ya está servida desde estado local y cuesta lo mismo que todo lo demás.
-`WT_POS_CACHE` se queda en el lanzador porque no estorba, pero **no es lo que arregló el
-trazo**: lo que lo arregló fue leer la posición del puntero (`WT_POS_CURSOR`) y filtrar
-el mouse sintetizado (`WT_MOUSE_BLOCK`).
+The first thing that stands out: **the cache changes nothing on the host**. The difference
+we measured on the bench (173 → 8 µs) was from Xvfb: there `GetCursorPos()` was a
+socket round-trip to a remote X server inside the container. Against XWayland, the
+query is already served from local state and costs the same as everything else.
+`WT_POS_CACHE` stays in the launcher because it does not get in the way, but **it is not what fixed
+the stroke**: what fixed it was reading the pointer position (`WT_POS_CURSOR`) and filtering
+the synthesized mouse (`WT_MOUSE_BLOCK`).
 
-Reparto real por paquete, con la tableta a 133 Hz (7.5 ms entre paquetes):
+Real per-packet breakdown, with the tablet at 133 Hz (7.5 ms between packets):
 
 ```
-kernel (timestamp del evento) --60 µs (p95)--> ReadFile --9 µs (p95)--> PostMessage
+kernel (event timestamp) --60 µs (p95)--> ReadFile --9 µs (p95)--> PostMessage
 ```
 
-Es decir, **~70 µs en total en el p95** desde que el kernel marca el evento hasta que el
-mensaje está en la cola de Qt: menos del **1 %** del intervalo entre paquetes. El shim no
-es el cuello de botella, y no queda nada que optimizar ahí.
+That is, **~70 µs in total at p95** from when the kernel stamps the event until the
+message is in the Qt queue: less than **1 %** of the interval between packets. The shim is not
+the bottleneck, and there is nothing left to optimize there.
 
-Detalles que confirman que no hay presión:
+Details that confirm there is no pressure:
 
-- `pkt/s` = `msg/s` en las dos corridas: no hay agrupado, y el ritmo (127–133) es
-  exactamente el de reporte del Intuos PT S 2, así que no se pierde ninguna muestra.
-- `dropped` = 0 y la cola pasa el 99 % del tiempo entre 1 y 8 de 128.
-- Los picos de cola (67 y 52) y los saltos de `d_shim` (0.09–0.3 ms) caen en los dos
-  últimos segundos, cuando la app está guardando y cerrando; ahí el hilo de Qt no drena.
-- Los máximos sueltos (12.6 ms de `d_shim`, 102 ms de `d_kernel`) son de arranque y
-  cierre, no del trazo: en la ventana de dibujo la distribución es plana.
+- `pkt/s` = `msg/s` in both runs: there is no coalescing, and the rate (127–133) is
+  exactly the Intuos PT S 2 report rate, so no sample is lost.
+- `dropped` = 0 and the queue spends 99 % of the time between 1 and 8 of 128.
+- The queue peaks (67 and 52) and the `d_shim` jumps (0.09–0.3 ms) fall in the last
+  two seconds, when the app is saving and closing; there the Qt thread does not drain.
+- The isolated maxima (12.6 ms of `d_shim`, 102 ms of `d_kernel`) are from startup and
+  shutdown, not from the stroke: in the drawing window the distribution is flat.
 
-### Hasta dónde se puede llegar
+### How far it can go
 
-Desde la DLL ya está todo: el tramo medible suma 70 µs. Lo que queda por debajo del ojo
-es el viaje `PostMessage → QTabletEvent → motor de Harmony → frame del compositor`, que
-no se mide desde el shim y que en Wayland cuesta al menos un frame (16.7 ms a 60 Hz). Ese
-es el "delay normal del lápiz" que se nota al dibujar y **no se puede bajar sin parchear
-Qt o el compositor**, que está fuera del alcance acordado.
+From the DLL everything is already there: the measurable stretch adds up to 70 µs. What remains below the eye
+is the trip `PostMessage → QTabletEvent → Harmony engine → compositor frame`, which
+is not measured from the shim and which on Wayland costs at least one frame (16.7 ms at 60 Hz). That
+is the "normal pen delay" that is felt while drawing and **cannot be reduced without patching
+Qt or the compositor**, which is outside the agreed scope.
 
-Para seguir por ese lado haría falta instrumentar la app: o un Qt propio con
-`QElapsedTimer` en `QWindowsTabletSupport::translateTabletPacketEvent`, o medir el
-intervalo entre `WT_PACKET` y el repintado con una captura de alta velocidad. Ninguna de
-las dos es una DLL.
+To go further on that side the app would have to be instrumented: either an own Qt with
+`QElapsedTimer` in `QWindowsTabletSupport::translateTabletPacketEvent`, or measure the
+interval between `WT_PACKET` and the repaint with a high-speed capture. Neither of
+the two is a DLL.
 
-## Cómo reproducirlo
+## How to reproduce it
 
 ```bash
 cd ~/dsh-sandbox/workspace/tb/wintab
-./tools/medir_latencia.sh          # dibuja 20-30 s y cierra Harmony
+./tools/medir_latencia.sh          # draws 20-30 s and closes Harmony
 WT_POS_CACHE=0 ./tools/medir_latencia.sh
 ```
 
-## Límites de esta medición
+## Limits of this measurement
 
-- El banco es un FIFO con eventos sintéticos: sin timestamps de kernel (`d_kernel_us` no
-  se puede medir ahí) y sin latencia real de HID.
-- Xvfb + `llvmpipe` exageran las colas del planificador; los p99 del banco no son los del
-  host. Los valores absolutos de `GetCursorPos` también son de Xvfb.
-- No se mide el tramo Qt → motor de Harmony.
-- Las ráfagas del banco son de ~40 eventos; con la tableta real el tamaño depende del
-  kernel y del ritmo del lápiz, y el coste por paquete se reparte distinto.
-- Las cifras varían entre corridas (±20 % en este contenedor con Xvfb); lo que se
-  sostiene es el orden de magnitud y la proporción entre configuraciones.
+- The bench is a FIFO with synthetic events: no kernel timestamps (`d_kernel_us` cannot
+  be measured there) and no real HID latency.
+- Xvfb + `llvmpipe` exaggerate scheduler queues; the bench p99 are not the host
+  ones. The absolute `GetCursorPos` values are also from Xvfb.
+- The Qt → Harmony engine stretch is not measured.
+- The bench bursts are ~40 events; with the real tablet the size depends on the
+  kernel and on the pen rate, and the cost per packet is distributed differently.
+- The figures vary between runs (±20 % in this container with Xvfb); what holds
+  is the order of magnitude and the proportion between configurations.

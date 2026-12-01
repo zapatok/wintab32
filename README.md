@@ -1,70 +1,63 @@
-# wintab32 para Wine — WinTab 1.4 sobre evdev
+# wintab32 for Wine — WinTab 1.4 over evdev
 
-> **Hecho con IA.** Este proyecto se desarrolló con un agente de IA (DeepSeek
-> Harness) trabajando junto a su autor: el agente propuso hipótesis, escribió y
-> midió experimentos, y el autor definió objetivos, rieles y criterios de
-> aceptación. Las decisiones técnicas y su evidencia quedaron registradas en
-> `docs/` y en el historial de commits. El arreglo del canvas descrito en
-> [docs/CANVAS-y-PRESENTACION.md](docs/CANVAS-y-PRESENTACION.md) salió de ese
-> trabajo.
+> **Made with AI.** This project was developed by an AI agent (DeepSeek Harness)
+> working alongside its author: the agent proposed hypotheses, wrote and measured
+> experiments, and the author set the goals, the guardrails and the acceptance
+> criteria. The technical decisions and their evidence are recorded in `docs/` and
+> in the commit history. The canvas fix described in
+> [docs/CANVAS-AND-PRESENTATION.md](docs/CANVAS-AND-PRESENTATION.md) came out of
+> that work.
 
-`wintab32.dll` de reemplazo para Wine en Linux, que sirve la API WinTab 1.4
-directamente desde `/dev/input`, para que la presión y la inclinación del lápiz
-lleguen a las aplicaciones Windows que esperan un digitalizador.
+A replacement `wintab32.dll` for Wine on Linux that serves the WinTab 1.4 API
+straight from `/dev/input`, so pen pressure and tilt reach Windows applications
+that expect a digitizer.
 
-## Uso rápido
+## Quick start
 
 ```bash
-# 1. compilar (requiere mingw-w64 para x86_64)
-./build.sh                       # deja dist/wintab32.dll
+# 1. build (needs mingw-w64 for x86_64)
+./build.sh                       # leaves dist/wintab32.dll
 
-# 2. instalar en el prefix (respalda el original)
-./instalar.sh                    # copia la DLL, aplica el override y los permisos
+# 2. install into the prefix (backs up the original)
+./instalar.sh                    # copies the DLL, applies the override and permissions
 
-# 3. comprobar que la cadena funciona
-./verificar.sh                   # cinco comprobaciones, sale 0 si todo está bien
+# 3. check the chain works
+./verificar.sh                   # five checks, exits 0 when everything is fine
 
-# 4. medir latencia del shim
-WT_LOG_LEVEL=3 wine tu_app.exe   # log detallado en C:\wt.log
+# 4. measure the shim's latency
+WT_LOG_LEVEL=3 wine your_app.exe # detailed log in C:\wt.log
 ```
 
-Ejemplo de uso diario, con variables de entorno:
+Daily use, with environment variables:
 
 ```bash
-# dispositivo concreto, log en una ruta conocida y cursor verificado por el shim
+# specific device, log to a known path and cursor position taken from the shim
 WT_DEV=/dev/input/event21 \
 WT_LOG="$HOME/wintab.log" WT_LOG_LEVEL=2 \
 WT_POS_CACHE=1 \
-wine "C:/Program Files/ToonBoom/Harmony25/win64/bin/HarmonyPremium.exe" -nodb escena.xstage
+wine "C:/Program Files/ToonBoom/Harmony25/win64/bin/HarmonyPremium.exe" -nodb scene.xstage
 ```
 
-Ejemplo para diagnosticar el canvas (ver `docs/CANVAS-y-PRESENTACION.md`):
+Diagnosing the canvas (see `docs/CANVAS-AND-PRESENTATION.md`):
 
 ```bash
-WT_INVAL=0 wine tu_app.exe       # sin el arreglo: el canvas muestra la acción anterior
-WT_INVAL=1 wine tu_app.exe       # con el arreglo (por defecto)
-WT_INVAL_BOOT=0 wine tu_app.exe  # sin la invalidación de arranque
+WT_INVAL=0 wine your_app.exe      # without the fix: the canvas shows the previous action
+WT_INVAL=1 wine your_app.exe      # with the fix (default)
+WT_INVAL_BOOT=0 wine your_app.exe # without the startup invalidation
 ```
 
-## Qué resuelve además de la presión
+## What it solves besides pressure
 
-- **Entrega del frame del canvas.** Wine difiere la presentación de las
-  superficies hijas hasta el siguiente evento; este shim invalida el canvas
-  cuando la acción ya fue procesada, así que la selección, los cambios de
-  visibilidad y los comandos se ven al instante, y el canvas no arranca negro.
-  Detalle completo, con lo que se descartó y cómo verificarlo, en
-  [docs/CANVAS-y-PRESENTACION.md](docs/CANVAS-y-PRESENTACION.md).
-- **Forma del cursor.** Postea `WM_SETCURSOR` en hover para que Qt cambie entre
-  la flecha y el cursor de la herramienta.
-
-## Estado
-
-Funciona con Toon Boom Harmony 25 Premium sobre Wine 11.21 y X11 (probado en
-Bazzite/Fedora con NVIDIA). Bajo `winewayland.drv` el canvas no necesita el
-arreglo, pero ese driver todavía no soporta tabletas.
+- **Canvas frame delivery.** Wine defers the presentation of child surfaces until
+  the next event; this shim invalidates the canvas once the action has already
+  been processed, so selection, visibility changes and commands show up
+  immediately, and the canvas does not start black. Full detail, including what
+  was ruled out and how to verify it, in
+  [docs/CANVAS-AND-PRESENTATION.md](docs/CANVAS-AND-PRESENTATION.md).
+- **Cursor shape.** Posts `WM_SETCURSOR` on hover so Qt switches between the arrow
+  and the tool cursor.
 
 ---
-
 
 A replacement `wintab32.dll` for Wine on Linux that serves the WinTab 1.4 API
 straight from `/dev/input`, so pen pressure and tilt reach Windows applications
